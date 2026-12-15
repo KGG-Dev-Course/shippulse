@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShipPulse · Traces</title>
+<style>
+  :root {
+    --surface: #ffffff; --page: #f5f6f8; --line: #e3e6ea; --text: #191919; --text-2: #5f6670;
+    --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --neutral: #9aa3ae; --critical: #dc3c3d;
+    font-family: "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--page);
+  }
+  body { margin: 0; font-size: 13px; }
+  header { background: #1b222b; color: #fff; padding: 14px 24px; display: flex; gap: 16px; align-items: baseline; }
+  header h1 { font-size: 17px; margin: 0; }
+  header span { color: #9aa3ae; }
+  header a { color: #9cc3f2; margin-left: auto; text-decoration: none; }
+  main { display: grid; grid-template-columns: 380px 1fr; gap: 16px; padding: 16px 24px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .list { max-height: calc(100vh - 110px); overflow: auto; padding: 4px; }
+  .trace { padding: 8px 10px; border-radius: 6px; cursor: pointer; display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; }
+  .trace:hover { background: #f3f7fc; }
+  .trace.active { background: #e8f1fc; }
+  .trace .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trace .dur, .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .trace .meta { color: var(--text-2); font-size: 12px; }
+  .err { color: #a32020; font-weight: 600; }
+  h2 { font-size: 15px; margin: 2px 0 4px; }
+  .sub { color: var(--text-2); margin-bottom: 12px; }
+  .legend { display: flex; gap: 14px; margin: 0 0 10px; color: var(--text); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .row { display: grid; grid-template-columns: 330px 1fr 74px; align-items: center; gap: 10px; min-height: 26px; border-bottom: 1px solid #f0f2f5; }
+  .row:hover { background: #fafbfd; }
+  .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .label .kind { color: var(--text-2); font-size: 11px; margin-left: 6px; }
+  .track { position: relative; height: 12px; }
+  .bar { position: absolute; top: 0; height: 12px; border-radius: 0 3px 3px 0; min-width: 2px; }
+  .bar.error { outline: 2px solid var(--critical); outline-offset: 1px; }
+  .axis { display: grid; grid-template-columns: 330px 1fr 74px; gap: 10px; color: var(--text-2); font-size: 11px; margin-bottom: 4px; }
+  .axis .ticks { display: flex; justify-content: space-between; }
+  .detail { margin-top: 12px; font-size: 12px; color: var(--text-2); white-space: pre-wrap; font-family: Consolas, monospace; }
+  .empty { color: var(--text-2); padding: 30px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ShipPulse traces</h1>
+  <span>Recent requests followed across the API, SQS and the worker (OpenTelemetry)</span>
+  <a href="/swagger-ui.html">API reference ↗</a>
+</header>
+<main>
+  <div class="card list" id="list"><div class="empty">Loading…</div></div>
+  <div class="card" id="view"><div class="empty">Select a trace.</div></div>
+</main>
+<script>
+const KIND = {
+  SERVER:   { color: 'var(--series-1)', label: 'HTTP request (server)' },
+  PRODUCER: { color: 'var(--series-2)', label: 'Send to SQS (producer)' },
+  CONSUMER: { color: 'var(--series-3)', label: 'Worker (consumer)' },
+  CLIENT:   { color: 'var(--neutral)',  label: 'SQL query' },
+  INTERNAL: { color: 'var(--neutral)',  label: 'SQL query / internal' },
+};
+const fmt = us => us >= 1000 ? (us / 1000).toFixed(us >= 100000 ? 0 : 1) + ' ms' : us + ' µs';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let current = new URLSearchParams(location.search).get('trace');
+
+async function loadList() {
+  const traces = await (await fetch('/api/v1/admin/traces?limit=100')).json();
+  const list = document.getElementById('list');
+  if (!traces.length) { list.innerHTML = '<div class="empty">No traces yet. Call the API, then refresh.</div>'; return; }
+  list.innerHTML = traces.map(t => `
+    <div class="trace ${t.traceId === current ? 'active' : ''}" data-id="${t.traceId}">
+      <span class="name">${esc(t.rootName)}</span><span class="dur">${fmt(t.durationMicros)}</span>
+      <span class="meta">${new Date(t.startMicros / 1000).toLocaleTimeString()} · ${t.spans} spans ${t.error ? '· <span class="err">error</span>' : ''}</span>
+    </div>`).join('');
+  list.querySelectorAll('.trace').forEach(el => el.onclick = () => { current = el.dataset.id; history.replaceState(null, '', '?trace=' + current); loadList(); show(current); });
+  if (!current) { current = (traces.find(t => t.spans > 3) || traces[0]).traceId; loadList(); }
+  show(current);
+}
+
+async function show(id) {
+  const res = await fetch('/api/v1/admin/traces/' + id);
+  const view = document.getElementById('view');
+  if (!res.ok) { view.innerHTML = '<div class="empty">Trace not found (it may have aged out).</div>'; return; }
+  const spans = await res.json();
+  const start = Math.min(...spans.map(s => s.startMicros));
+  const end = Math.max(...spans.map(s => s.startMicros + s.durationMicros));
+  const total = Math.max(end - start, 1);
+  const children = {};
+  spans.forEach(s => (children[s.parentSpanId || 'root'] ||= []).push(s));
+  const ids = new Set(spans.map(s => s.spanId));
+  const roots = spans.filter(s => !s.parentSpanId || !ids.has(s.parentSpanId));
+  const ordered = [];
+  const walk = (s, depth) => { ordered.push([s, depth]); (children[s.spanId] || []).forEach(c => walk(c, depth + 1)); };
+  roots.forEach(r => walk(r, 0));
+  const kinds = [...new Set(spans.map(s => s.kind))].filter(k => KIND[k]);
+  const legendKinds = [...new Map(kinds.map(k => [KIND[k].label, KIND[k]])).values()];
+  view.innerHTML = `
+    <h2>${esc(roots[0].name)}</h2>
+    <div class="sub">${spans.length} spans · ${fmt(total)} end to end · trace ${id}</div>
+    <div class="legend">${legendKinds.map(k => `<span><span class="swatch" style="background:${k.color}"></span>${k.label}</span>`).join('')}</div>
+    <div class="axis"><span></span><span class="ticks"><span>0</span><span>${fmt(Math.round(total / 2))}</span><span>${fmt(total)}</span></span><span></span></div>
+    ${ordered.map(([s, d]) => {
+      const left = (s.startMicros - start) / total * 100, width = Math.max(s.durationMicros / total * 100, 0.2);
+      const name = s.attributes['jdbc.query[0]'] ? s.attributes['jdbc.query[0]'].replace(/\s+/g, ' ').slice(0, 70) : s.name;
+      const tip = [s.name, fmt(s.durationMicros), ...Object.entries(s.attributes).slice(0, 8).map(([k, v]) => `${k}: ${v}`)].join('\n');
+      return `<div class="row" title="${esc(tip)}">
+        <span class="label" style="padding-left:${d * 14}px">${esc(name)}<span class="kind">${s.kind.toLowerCase()}</span></span>
+        <span class="track"><span class="bar ${s.error ? 'error' : ''}" style="left:${left}%;width:${width}%;background:${(KIND[s.kind] || KIND.INTERNAL).color}"></span></span>
+        <span class="num">${fmt(s.durationMicros)}</span></div>`;
+    }).join('')}
+    <div class="detail">Hover a row for its attributes. Trace context crosses SQS in the message attributes (W3C traceparent).</div>`;
+}
+loadList();
+</script>
+</body>
+</html>
