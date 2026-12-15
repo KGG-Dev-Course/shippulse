@@ -1,0 +1,138 @@
+spring:
+  application:
+    name: shippulse
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    # Production: RDS PostgreSQL (set SPRING_DATASOURCE_URL / _USERNAME / _PASSWORD).
+    # Local mode replaces this with an embedded PostgreSQL (see LocalInfrastructure).
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/shippulse}
+    hikari:
+      maximum-pool-size: 20
+      connection-timeout: 3000
+  flyway:
+    locations: classpath:db/migration
+    postgresql:
+      # Session-level advisory lock: a transactional lock would keep a transaction open and
+      # CREATE INDEX CONCURRENTLY (V2) waits forever for it to finish.
+      transactional-lock: false
+  cache:
+    cache-names: tracking
+    caffeine:
+      spec: maximumSize=100000,expireAfterWrite=60s,recordStats
+  mvc:
+    problemdetails:
+      enabled: true
+
+shippulse:
+  role: all                 # all | api | worker
+  queue:
+    events-queue: shippulse-events
+    dead-letter-queue: shippulse-events-dlq
+    endpoint:               # empty = real AWS (default credentials chain); set for ElasticMQ/LocalStack
+    region: us-east-1
+    create-if-missing: false
+    max-receive-count: 5    # attempts before a message moves to the DLQ
+    base-backoff: 2s        # retry delay doubles per attempt, capped at max-backoff
+    max-backoff: 5m
+  worker:
+    pollers: 4
+    wait-time: 10s
+  local:
+    enabled: false          # embedded PostgreSQL + SQS-compatible server, no Docker or AWS needed
+    postgres-port: 0        # 0 = random
+    sqs-port: 0
+    data-dir:               # empty = temporary, wiped on exit
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  tracing:
+    sampling:
+      probability: 1.0
+  opentelemetry:
+    tracing:
+      export:
+        schedule-delay: 1s
+  otlp:
+    metrics:
+      export:
+        enabled: false      # Prometheus scrape by default; OTLP push is switched on in the aws profile
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        shippulse.events.process: true
+        shippulse.events.lag: true
+  observations:
+    key-values:
+      application: shippulse
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+jdbc:
+  includes: query          # one span per statement (not per connection checkout or row fetch)
+  datasource-proxy:
+    include-parameter-values: false
+
+logging:
+  level:
+    org.elasticmq: WARN
+    org.apache.pekko: WARN
+    io.zonky: WARN
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+shippulse:
+  local:
+    enabled: true
+    postgres-port: 54329
+    sqs-port: 9325
+    data-dir: ./data
+  queue:
+    endpoint: http://localhost:9325
+    create-if-missing: true
+management:
+  endpoint:
+    shutdown:
+      access: unrestricted   # local only: lets scripts stop the app cleanly (embedded PostgreSQL included)
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus, shutdown
+
+---
+# Production on AWS: JSON logs for CloudWatch Logs Insights, traces to the ADOT collector sidecar.
+spring:
+  config:
+    activate:
+      on-profile: aws
+logging:
+  structured:
+    format:
+      console: ecs
+management:
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+  otlp:
+    metrics:
+      export:
+        enabled: true
+        url: ${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:http://localhost:4318/v1/metrics}
