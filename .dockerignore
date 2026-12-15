@@ -1,0 +1,7 @@
+**/target/
+**/data/
+data-*/
+docs/
+infra/
+.github/
+.idea/
