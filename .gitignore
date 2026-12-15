@@ -1,0 +1,8 @@
+target/
+data/
+data-*/
+*.json.tmp
+loadtest-results/
+.idea/
+*.iml
+.vscode/
